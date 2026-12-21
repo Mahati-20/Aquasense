@@ -1,4 +1,7 @@
 """PDF report builder. Inputs are already mode-scoped by the application."""
+import re
+from pathlib import Path
+from threading import Lock
 from datetime import datetime, timezone
 from io import BytesIO
 from html import escape
@@ -9,11 +12,12 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import letter, landscape
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import inch
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak
+from reportlab.platypus import SimpleDocTemplate, Paragraph as ReportParagraph, Spacer, Table, TableStyle, PageBreak
 from reportlab.graphics.shapes import Drawing, String
 from reportlab.graphics.charts.barcharts import VerticalBarChart
 from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont, TTFError
+from reportlab.pdfbase.ttfonts import TTFont, shapeStr
+from reportlab.platypus import Flowable
 
 from .standards import PARAMETERS
 from .engine import forecast_series
@@ -25,15 +29,92 @@ TABLE_HEAD = colors.HexColor(THEME["card_alt"])
 PALE = colors.HexColor(THEME["text"])
 WHITE = colors.HexColor(THEME["card_elevated"])
 GRID = colors.HexColor(THEME["border"])
-FONT = "Helvetica"
-FONT_BOLD = "Helvetica-Bold"
-try:
-    # Arial is present on Windows and covers the units used by AquaSense.
-    pdfmetrics.registerFont(TTFont("AquaSans", r"C:\Windows\Fonts\arial.ttf"))
-    pdfmetrics.registerFont(TTFont("AquaSans-Bold", r"C:\Windows\Fonts\arialbd.ttf"))
-    FONT, FONT_BOLD = "AquaSans", "AquaSans-Bold"
-except (OSError, TTFError):
-    pass
+FONT = "AquaSans"
+FONT_BOLD = "AquaSans-Bold"
+_FONT_DIR = Path(__file__).resolve().parents[1] / "assets" / "fonts"
+_BUILD_LOCK = Lock()
+for name, file in ((FONT, "NotoSans-Regular"), (FONT_BOLD, "NotoSans-Bold"),
+                   ("AquaHindi", "NotoSansDevanagari-Regular"), ("AquaSC", "NotoSansSC-Regular")):
+    pdfmetrics.registerFont(TTFont(name, str(_FONT_DIR / (file + ".ttf")), shapable=True))
+pdfmetrics.registerFontFamily(FONT, normal=FONT, bold=FONT_BOLD)
+
+_SCRIPT = re.compile(r"(?P<Hindi>[\u0900-\u097f\u200c\u200d]+)|(?P<SC>[\u3000-\u303f\u3400-\u9fff\uff01-\uff60]+)")
+
+
+class _Multilingual(Flowable):
+    """Shape each script independently, even when adjacent scripts share a word."""
+
+    def __init__(self, text, style):
+        super().__init__()
+        self.style = style
+        self.runs = []
+        # Paragraph handles XML entities and strips formatting from the input.
+        plain = ReportParagraph(text, style).getPlainText()
+        for word in re.findall(r"\s+|\S+", plain):
+            start = 0
+            for match in _SCRIPT.finditer(word):
+                self._add(word[start:match.start()], style.fontName)
+                self._add(match.group(), "Aqua" + match.lastgroup)
+                start = match.end()
+            self._add(word[start:], style.fontName)
+
+    def _add(self, text, font):
+        if not text:
+            return
+        size = self.style.fontSize
+        with _BUILD_LOCK:
+            glyphs = shapeStr(text, font, size, force=True) if font == "AquaHindi" else text
+        width = (sum(g.x_advance for g in glyphs.__shapeData__) * size / 1000
+                 if font == "AquaHindi" else pdfmetrics.stringWidth(text, font, size))
+        self.runs.append((text, font, glyphs, width))
+
+    def wrap(self, width, height):
+        self.lines = [[]]
+        x = 0
+        for run in self.runs:
+            text, font, glyphs, advance = run
+            parts = [run]
+            if advance > width and font == "AquaHindi":
+                # Keep dependent marks with their base when wrapping long names.
+                boundaries = sorted({g.cluster for g in glyphs.__shapeData__}) + [len(text)]
+                parts = []
+                for start, end in zip(boundaries, boundaries[1:]):
+                    indexes = [j for j, g in enumerate(glyphs.__shapeData__) if g.cluster == start]
+                    chunk = glyphs[min(indexes):max(indexes) + 1]
+                    length = sum(g.x_advance for g in chunk.__shapeData__) * self.style.fontSize / 1000
+                    parts.append((text[start:end], font, chunk, length))
+            elif advance > width:
+                parts = [(c, font, c, pdfmetrics.stringWidth(c, font, self.style.fontSize)) for c in text]
+            for part in parts:
+                if x and x + part[3] > width:
+                    self.lines.append([])
+                    x = 0
+                if x or not part[0].isspace():
+                    self.lines[-1].append((x, part))
+                    x += part[3]
+        self.width, self.height = width, len(self.lines) * self.style.leading
+        return self.width, self.height
+
+    def draw(self):
+        canvas = self.canv
+        size = self.style.fontSize
+        canvas.setFillColor(self.style.textColor)
+        for i, line in enumerate(self.lines):
+            for x, (text, font, glyphs, _) in line:
+                canvas.setFont(font, size)
+                if font == "AquaHindi":
+                    # Preserve Unicode source order for extractors that support ActualText.
+                    encoded = text.encode("utf-16-be").hex()
+                    canvas.addLiteral(f"/Span << /ActualText <FEFF{encoded}> >> BDC")
+                canvas.drawString(x, self.height - (i + 1) * self.style.leading + 2, glyphs)
+                if font == "AquaHindi":
+                    canvas.addLiteral("EMC")
+
+
+def _paragraph(text, style):
+    if _SCRIPT.search(text):
+        return _Multilingual(text, style)
+    return ReportParagraph(text, style)
 
 
 def _page(canvas, doc):
@@ -69,25 +150,25 @@ def generate_pdf_report(rows, *, report_type="Complete mode report", mode="Datas
         styles[style_name].fontName = FONT
         styles[style_name].textColor = colors.HexColor(THEME["heading"])
     def wrapped(table):
-        return [[Paragraph(escape(str(cell)), styles["AquaSmall"]) for cell in row] for row in table]
+        return [[_paragraph(escape(str(cell)), styles["AquaSmall"]) for cell in row] for row in table]
 
-    story = [Paragraph("AquaSense", styles["AquaTitle"]), Paragraph("Smarter Water. Better Decisions.", styles["Heading2"]), Paragraph(report_type, styles["Heading1"]), Spacer(1, 8)]
+    story = [_paragraph("AquaSense", styles["AquaTitle"]), _paragraph("Smarter Water. Better Decisions.", styles["Heading2"]), _paragraph(report_type, styles["Heading1"]), Spacer(1, 8)]
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    story.append(Paragraph(f"Generated: {generated} | Mode: {mode} | Assessment profile: {profile}", styles["BodyText"]))
+    story.append(_paragraph(f"Generated: {generated} | Mode: {mode} | Assessment profile: {profile}", styles["BodyText"]))
     source_type = "synthetic sample/demo observations" if "Sample" in source else "uploaded observations (source not independently authenticated)" if "Upload" in source or "CPCB" in source else "manually entered observations" if "Manual" in source or "Entry" in source else "provided observations; measurement origin is not verified"
-    story.append(Paragraph(f"Source: {escape(source)} | Source type: {source_type}", styles["BodyText"]))
+    story.append(_paragraph(f"Source: {escape(source)} | Source type: {source_type}", styles["BodyText"]))
     if filters.get("date_range"):
-        story.append(Paragraph(f"Date filter: {filters['date_range']}", styles["BodyText"]))
+        story.append(_paragraph(f"Date filter: {filters['date_range']}", styles["BodyText"]))
     story.append(Spacer(1, 8))
-    story.append(Paragraph("Method: four Mesa agents validate observations, apply profile rules and flag exceptions. "
+    story.append(_paragraph("Method: four Mesa agents validate observations, apply profile rules and flag exceptions. "
                            "References: CPCB designated best use Class B (pH and dissolved oxygen), BIS IS 10500:2012 "
                            "Table 1 (pH and turbidity). The 5 NTU allowance applies only without an alternate source. "
                            "The overall interpretation uses all applicable criteria, even in a parameter detail report.",
                            styles["AquaSmall"]))
-    story.append(Paragraph("Water Quality Interpretation &amp; Suitability", styles["Heading1"]))
+    story.append(_paragraph("Water Quality Interpretation &amp; Suitability", styles["Heading1"]))
     status_color = colors.HexColor(STATUS_COLORS.get(interpretation["status"], THEME["muted_text"]))
-    story.append(Paragraph(f"<font color='{status_color.hexval()}'><b>{interpretation['status']}</b></font> - {interpretation['title']}", styles["Heading2"]))
-    story.append(Paragraph(interpretation["explanation"], styles["BodyText"]))
+    story.append(_paragraph(f"<font color='{status_color.hexval()}'><b>{interpretation['status']}</b></font> - {interpretation['title']}", styles["Heading2"]))
+    story.append(_paragraph(interpretation["explanation"], styles["BodyText"]))
     interp_rows = [["Parameter", "Value", "Selected criterion", "Status", "Interpretation"]]
     for item in interpretation["parameters"]:
         value = "Not available" if item["value"] is None else f"{item['value']} {item['unit']}".strip()
@@ -97,19 +178,19 @@ def generate_pdf_report(rows, *, report_type="Complete mode report", mode="Datas
     for index, item in enumerate(interpretation["parameters"], start=1):
         interp_style.append(("TEXTCOLOR", (3,index), (3,index), status_colors.get(item["status"], colors.HexColor(THEME["muted_text"]))))
     story.append(Table(wrapped(interp_rows), repeatRows=1, colWidths=[1.45*inch, 1.05*inch, 2.0*inch, .9*inch, 4.2*inch], style=TableStyle(interp_style)))
-    story.append(Paragraph(f"Meeting criteria: {interpretation['meeting']}", styles["BodyText"]))
-    story.append(Paragraph(f"Requires attention: {interpretation['attention']}", styles["BodyText"]))
-    story.append(Paragraph(f"Missing or insufficient: {interpretation['missing']}", styles["BodyText"]))
-    story.append(Paragraph(f"Recommended next steps: {interpretation['next_steps']}", styles["BodyText"]))
-    story.append(Paragraph(f"Limitations: {interpretation['limitations']}", styles["AquaSmall"]))
+    story.append(_paragraph(f"Meeting criteria: {interpretation['meeting']}", styles["BodyText"]))
+    story.append(_paragraph(f"Requires attention: {interpretation['attention']}", styles["BodyText"]))
+    story.append(_paragraph(f"Missing or insufficient: {interpretation['missing']}", styles["BodyText"]))
+    story.append(_paragraph(f"Recommended next steps: {interpretation['next_steps']}", styles["BodyText"]))
+    story.append(_paragraph(f"Limitations: {interpretation['limitations']}", styles["AquaSmall"]))
     if df.empty:
-        story.extend([Spacer(1, 20), Paragraph("No observations are available for this report and filter selection.", styles["Heading2"])])
+        story.extend([Spacer(1, 20), _paragraph("No observations are available for this report and filter selection.", styles["Heading2"])])
     else:
         story.append(Spacer(1, 10))
-        story.append(Paragraph(f"Observations: {len(df)} | Stations: {df.station.nunique() if 'station' in df else 0}", styles["Heading2"]))
+        story.append(_paragraph(f"Observations: {len(df)} | Stations: {df.station.nunique() if 'station' in df else 0}", styles["Heading2"]))
         if "station" in df:
             stations = ", ".join(escape(name) for name in sorted(df.station.dropna().astype(str).unique())[:20])
-            story.append(Paragraph(f"Included stations (first 20): {stations or 'unavailable'}", styles["BodyText"]))
+            story.append(_paragraph(f"Included stations (first 20): {stations or 'unavailable'}", styles["BodyText"]))
         summary = [["Parameter", "Unit", "Average", "Minimum", "Maximum", "Valid", "Missing"]]
         units = {"pH": "", "Temperature (°C)": "°C", "Dissolved Oxygen (mg/L)": "mg/L", "Turbidity (NTU)": "NTU", "Electrical Conductivity (µS/cm)": "µS/cm"}
         for param in params:
@@ -120,25 +201,25 @@ def generate_pdf_report(rows, *, report_type="Complete mode report", mode="Datas
         table.setStyle(TableStyle([("BACKGROUND", (0,0), (-1,0), TABLE_HEAD), ("TEXTCOLOR", (0,0), (-1,0), colors.HexColor(THEME["heading"])), ("TEXTCOLOR", (0,1), (-1,-1), PALE), ("GRID", (0,0), (-1,-1), .35, GRID), ("ROWBACKGROUNDS", (0,1), (-1,-1), [colors.HexColor(THEME["card_bg"]), WHITE]), ("FONTSIZE", (0,0), (-1,-1), 8), ("VALIGN", (0,0), (-1,-1), "MIDDLE"), ("TOPPADDING", (0,0), (-1,-1), 6), ("BOTTOMPADDING", (0,0), (-1,-1), 6)]))
         story.extend([table, Spacer(1, 12)])
         status_counts = df.get("overall_status", pd.Series(dtype=str)).value_counts()
-        story.append(Paragraph("Assessment status counts: " + " | ".join(f"{k}: {v}" for k, v in status_counts.items()), styles["BodyText"]))
+        story.append(_paragraph("Assessment status counts: " + " | ".join(f"{k}: {v}" for k, v in status_counts.items()), styles["BodyText"]))
         if quality:
-            story.append(Paragraph("Data quality: " + " · ".join(f"{k.replace('_',' ')}: {v}" for k, v in quality.items()), styles["AquaSmall"]))
-        story.append(Paragraph("Observation detail (up to 50 most recent readings, export the full selection as CSV)", styles["Heading2"]))
+            story.append(_paragraph("Data quality: " + " · ".join(f"{k.replace('_',' ')}: {v}" for k, v in quality.items()), styles["AquaSmall"]))
+        story.append(_paragraph("Observation detail (up to 50 most recent readings, export the full selection as CSV)", styles["Heading2"]))
         detail = df.sort_values("timestamp").tail(50).reindex(columns=["timestamp", "station", *params])
         story.append(Table(wrapped([detail.columns.tolist()] + detail.fillna("—").values.tolist()),
                            repeatRows=1, colWidths=[115, 126] + [444 / len(params)] * len(params),
                            style=TableStyle([("BACKGROUND", (0,0), (-1,0), TABLE_HEAD),
                                              ("GRID", (0,0), (-1,-1), .3, GRID)])))
         if not alerts and report_type != "Alert summary report":
-            story.append(Paragraph("No screening alerts supplied for this selection.", styles["BodyText"]))
+            story.append(_paragraph("No screening alerts supplied for this selection.", styles["BodyText"]))
         if alerts or report_type == "Alert summary report":
-            story.append(Paragraph("Screening alerts", styles["Heading2"]))
+            story.append(_paragraph("Screening alerts", styles["Heading2"]))
             alert_rows = [["Timestamp", "Station", "Parameter", "Status", "Value", "Reason"]]
-            story.append(Paragraph(f"{len(alerts or [])} screening flags. Showing up to 100.", styles["AquaSmall"]))
+            story.append(_paragraph(f"{len(alerts or [])} screening flags. Showing up to 100.", styles["AquaSmall"]))
             for a in (alerts or [])[:100]:
                 alert_rows.append([str(a.get("timestamp", "")), str(a.get("station", "")), str(a.get("parameter", "")), str(a.get("status", "")), str(a.get("value", "")), str(a.get("reason", ""))])
             if len(alert_rows) == 1:
-                story.append(Paragraph("No saved alerts are available for this mode.", styles["BodyText"]))
+                story.append(_paragraph("No saved alerts are available for this mode.", styles["BodyText"]))
             else:
                 story.append(Table(wrapped(alert_rows), repeatRows=1, colWidths=[1.4*inch, 1.3*inch, 1.6*inch, .8*inch, .6*inch, 3.6*inch], style=TableStyle([("BACKGROUND",(0,0),(-1,0),TABLE_HEAD),("TEXTCOLOR",(0,0),(-1,0),colors.HexColor(THEME["heading"])),("TEXTCOLOR",(0,1),(-1,-1),PALE),("GRID",(0,0),(-1,-1),.3,GRID),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.HexColor(THEME["card_bg"]),WHITE]),("FONTSIZE",(0,0),(-1,-1),7),("VALIGN",(0,0),(-1,-1),"TOP")])))
         if params and params[0] in df:
@@ -166,31 +247,33 @@ def generate_pdf_report(rows, *, report_type="Complete mode report", mode="Datas
                 chart.valueAxis.valueStep = max((chart.valueAxis.valueMax - chart.valueAxis.valueMin) / 5, .1)
                 chart.bars[0].fillColor = CYAN
                 drawing.add(chart)
-                story.extend([Paragraph("Observed data summary chart", styles["Heading2"]), drawing])
+                story.extend([_paragraph("Observed data summary chart", styles["Heading2"]), drawing])
                 if df.station.nunique() > 1:
-                    story.append(Paragraph("Chart combines selected stations. Choose one station for projections.", styles["AquaSmall"]))
+                    story.append(_paragraph("Chart combines selected stations. Choose one station for projections.", styles["AquaSmall"]))
                 forecast_rows = [["Forecast horizon", "Estimated timestamp (UTC)", "Estimated value", "Method"]]
                 for horizon, hours in (("24 hours", 24), ("7 days", 168), ("30 days", 720)):
                     if df.station.nunique() > 1:
                         break
                     estimates, message = forecast_series(trend, parameter, hours)
                     if hours == 24 or "Warning" in message:
-                        story.append(Paragraph(escape(message), styles["AquaSmall"]))
+                        story.append(_paragraph(escape(message), styles["AquaSmall"]))
                     if not estimates.empty:
                         endpoint = estimates.iloc[-1]
                         forecast_rows.append([horizon, str(endpoint["timestamp"]), f"{endpoint['forecast']:.3f}", "Linear trend estimate"])
-                story.append(Paragraph("Forecast estimates (uncertainty is not quantified)", styles["Heading2"]))
+                story.append(_paragraph("Forecast estimates (uncertainty is not quantified)", styles["Heading2"]))
                 if len(forecast_rows) == 1 and df.station.nunique() == 1:
-                    story.append(Paragraph("Insufficient valid history for forecasts; at least five valid observations are needed.", styles["BodyText"]))
+                    story.append(_paragraph("Insufficient valid history for forecasts; at least five valid observations are needed.", styles["BodyText"]))
                 elif len(forecast_rows) > 1:
-                    story.append(Table(forecast_rows, repeatRows=1, colWidths=[1.2*inch, 2.8*inch, 1.3*inch, 2*inch], style=TableStyle([("BACKGROUND",(0,0),(-1,0),TABLE_HEAD),("TEXTCOLOR",(0,0),(-1,0),colors.HexColor(THEME["heading"])),("TEXTCOLOR",(0,1),(-1,-1),PALE),("GRID",(0,0),(-1,-1),.3,GRID),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.HexColor(THEME["card_bg"]),WHITE]),("FONTSIZE",(0,0),(-1,-1),8)])))
+                    story.append(Table(wrapped(forecast_rows), repeatRows=1, colWidths=[1.2*inch, 2.8*inch, 1.3*inch, 2*inch], style=TableStyle([("BACKGROUND",(0,0),(-1,0),TABLE_HEAD),("TEXTCOLOR",(0,0),(-1,0),colors.HexColor(THEME["heading"])),("TEXTCOLOR",(0,1),(-1,-1),PALE),("GRID",(0,0),(-1,-1),.3,GRID),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.HexColor(THEME["card_bg"]),WHITE]),("FONTSIZE",(0,0),(-1,-1),8)])))
         if activity:
-            story.append(Paragraph("Session activity for this mode (all selections)", styles["Heading2"]))
+            story.append(_paragraph("Session activity for this mode (all selections)", styles["Heading2"]))
             activity_rows = [["Agent", "Logged actions"]] + [[str(k), str(v)] for k, v in activity.items()]
-            story.append(Table(activity_rows, style=TableStyle([("BACKGROUND",(0,0),(-1,0),TABLE_HEAD),("TEXTCOLOR",(0,0),(-1,0),colors.HexColor(THEME["heading"])),("TEXTCOLOR",(0,1),(-1,-1),PALE),("GRID",(0,0),(-1,-1),.3,GRID),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.HexColor(THEME["card_bg"]),WHITE]),("FONTSIZE",(0,0),(-1,-1),8)])))
+            story.append(Table(wrapped(activity_rows), style=TableStyle([("BACKGROUND",(0,0),(-1,0),TABLE_HEAD),("TEXTCOLOR",(0,0),(-1,0),colors.HexColor(THEME["heading"])),("TEXTCOLOR",(0,1),(-1,-1),PALE),("GRID",(0,0),(-1,-1),.3,GRID),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.HexColor(THEME["card_bg"]),WHITE]),("FONTSIZE",(0,0),(-1,-1),8)])))
         if "timestamp" in df:
             latest = pd.to_datetime(df.timestamp, errors="coerce", utc=True).max()
             story.append(Spacer(1, 10))
-            story.append(Paragraph(f"Latest included observation timestamp (UTC): {latest if pd.notna(latest) else 'unavailable'}", styles["AquaSmall"]))
-    doc.build(story, onFirstPage=_page, onLaterPages=_page)
+            story.append(_paragraph(f"Latest included observation timestamp (UTC): {latest if pd.notna(latest) else 'unavailable'}", styles["AquaSmall"]))
+    # ReportLab shares dynamic font subset state across documents.
+    with _BUILD_LOCK:
+        doc.build(story, onFirstPage=_page, onLaterPages=_page)
     return buffer.getvalue()
