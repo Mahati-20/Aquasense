@@ -33,9 +33,73 @@ FONT = "AquaSans"
 FONT_BOLD = "AquaSans-Bold"
 _FONT_DIR = Path(__file__).resolve().parents[1] / "assets" / "fonts"
 _BUILD_LOCK = Lock()
+
+
+def _logical_units(glyphs, text):
+    """Partition source text by HarfBuzz cluster, independent of display order."""
+    starts = [item.cluster for item in glyphs.__shapeData__]
+    offset = starts[0]  # wrapped fragments retain their original indices
+    starts.append(offset + len(text))
+    first = 0
+    for end in range(1, len(starts)):
+        if starts[end] == starts[first]:
+            continue
+        source = text[starts[first] - offset:starts[end] - offset]
+        count = end - first
+        if count == 1:
+            yield source  # ligature, possibly several Unicode characters
+        elif len(source) == count:
+            yield from source  # e.g. a vowel drawn before its consonant
+        else:
+            # No unambiguous division. Keep the span's ActualText authoritative.
+            yield from glyphs[first:end]
+        first = end
+
+
+class _HindiFont(TTFont):
+    """Give each (visual glyph, logical text) pair its own document-local code."""
+
+    def splitString(self, text, doc, encoding="utf-8"):
+        if not hasattr(text, "logical_text"):
+            return super().splitString(text, doc, encoding)
+        if doc not in self.state:
+            super().splitString("", doc)
+        state = self.state[doc]
+        if not hasattr(state, "logical_codes"):
+            state.logical_codes = {}
+        chunks = []
+        for glyph, source in zip(text, _logical_units(text, text.logical_text), strict=True):
+            key = (glyph, source)
+            if key not in state.logical_codes:
+                # The same glyph may already represent another character. Let
+                # ReportLab allocate the next code while retaining its outline.
+                state.assignments.pop(ord(glyph), None)
+                (entry,) = super().splitString(glyph, doc)
+                state.logical_codes[key] = entry
+            subset, code = state.logical_codes[key]
+            if not chunks or chunks[-1][0] != subset:
+                chunks.append((subset, bytearray()))
+            chunks[-1][1].extend(code)
+        return [(subset, bytes(data)) for subset, data in chunks]
+
+    def addObjects(self, doc):
+        codes = getattr(self.state[doc], "logical_codes", {})
+        super().addObjects(doc)
+        for (glyph, source), (subset, code) in codes.items():
+            if glyph == source:
+                continue
+            name = doc.fontMapping[self.fontName].lstrip("/") + f"+{subset}"
+            font = doc.idToObject["BasicFonts"].dict[name]
+            cmap = doc.idToObject[font.ToUnicode.name]
+            encoded = source.encode("utf-16-be").hex().upper()
+            cmap.content = cmap.content.replace(
+                f"<{code[0]:02X}> <{ord(glyph):04X}>", f"<{code[0]:02X}> <{encoded}>")
+
+
 for name, file in ((FONT, "NotoSans-Regular"), (FONT_BOLD, "NotoSans-Bold"),
                    ("AquaHindi", "NotoSansDevanagari-Regular"), ("AquaSC", "NotoSansSC-Regular")):
-    pdfmetrics.registerFont(TTFont(name, str(_FONT_DIR / (file + ".ttf")), shapable=True))
+    font_class = _HindiFont if name == "AquaHindi" else TTFont
+    pdfmetrics.registerFont(font_class(name, str(_FONT_DIR / (file + ".ttf")), shapable=True))
 pdfmetrics.registerFontFamily(FONT, normal=FONT, bold=FONT_BOLD)
 
 _SCRIPT = re.compile(r"(?P<Hindi>[\u0900-\u097f\u200c\u200d]+)|(?P<SC>[\u3000-\u303f\u3400-\u9fff\uff01-\uff60]+)")
@@ -103,6 +167,7 @@ class _Multilingual(Flowable):
             for x, (text, font, glyphs, _) in line:
                 canvas.setFont(font, size)
                 if font == "AquaHindi":
+                    glyphs.logical_text = text
                     # Preserve Unicode source order for extractors that support ActualText.
                     encoded = text.encode("utf-16-be").hex()
                     canvas.addLiteral(f"/Span << /ActualText <FEFF{encoded}> >> BDC")
