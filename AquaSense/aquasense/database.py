@@ -1,4 +1,5 @@
 import sqlite3, json
+from .privacy import store
 from datetime import datetime
 import math
 from contextlib import contextmanager
@@ -32,7 +33,7 @@ def _measurement_key(payload):
     return (_timestamp_key(payload.get("timestamp")), tuple(values))
 
 def connect():
-    con = sqlite3.connect(DB_PATH, timeout=15)
+    con = sqlite3.connect(store.get() or DB_PATH, timeout=15)
     con.row_factory = sqlite3.Row
     return con
 
@@ -64,6 +65,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS agent_activity (
           id INTEGER PRIMARY KEY AUTOINCREMENT, mode TEXT, timestamp TEXT, agent TEXT, action TEXT, record_id TEXT
         );
+        CREATE INDEX IF NOT EXISTS activity_lookup ON agent_activity(mode,agent,id);
         CREATE TABLE IF NOT EXISTS processing_runs (
           id INTEGER PRIMARY KEY AUTOINCREMENT, mode TEXT, source TEXT, profile TEXT,
           processed_at TEXT, record_count INTEGER, duplicate_count INTEGER
@@ -79,6 +81,7 @@ def save_run(mode, source, profile, results, activity, duplicate_count=0):
                 (mode, source, profile),
             ).fetchall()
         }
+        inserted = {}
         for row in results:
             payload = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k,v in row.items() if k not in ("assessment","alerts")}
             identity = (row.get("station"), _measurement_key(payload))
@@ -89,18 +92,18 @@ def save_run(mode, source, profile, results, activity, duplicate_count=0):
                 (mode, source, row.get("station"), str(row.get("timestamp")), payload_json, profile, row.get("overall_status","Not rated")))
             existing_keys.add(identity)
             obs_id = cur.lastrowid
+            inserted[str(row.get("record_id") or "")] = obs_id
             for alert in row.get("alerts", []):
                 c.execute("INSERT INTO alerts(mode,observation_id,station,timestamp,parameter,status,value,reason) VALUES(?,?,?,?,?,?,?,?)",
                     (mode, obs_id, row.get("station"), str(row.get("timestamp")), alert["parameter"], alert["status"], alert.get("value"), alert["reason"]))
+        # Row numbers restart in each upload. Attach log entries to the new
+        # observation's database identity and skip already persisted readings.
         for a in activity:
-            duplicate = c.execute(
-                "SELECT 1 FROM agent_activity WHERE mode=? AND agent=? AND action=? AND record_id=? LIMIT 1",
-                (mode, a["agent"], a["action"], str(a.get("record_id", ""))),
-            ).fetchone()
-            if duplicate:
+            observation = inserted.get(str(a.get("record_id") or ""))
+            if observation is None:
                 continue
             c.execute("INSERT INTO agent_activity(mode,timestamp,agent,action,record_id) VALUES(?,?,?,?,?)",
-                (mode, a["timestamp"], a["agent"], a["action"], str(a.get("record_id",""))))
+                      (mode, a["timestamp"], a["agent"], a["action"], str(observation)))
         c.execute("INSERT INTO processing_runs(mode,source,profile,processed_at,record_count,duplicate_count) VALUES(?,?,?,?,?,?)",
             (mode, source, profile, __import__("datetime").datetime.now().isoformat(timespec="seconds"), len(results), duplicate_count))
 

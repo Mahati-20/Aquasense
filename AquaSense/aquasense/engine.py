@@ -34,7 +34,7 @@ def assess_observation(row, profile, custom_rules=None):
             if value <= limit:
                 status, explanation = "Good", f"Value is at or below {limit}."
             elif permissible is not None and value <= permissible:
-                status, explanation = "Moderate", f"Above acceptable {limit}, but within permissible {permissible}."
+                status, explanation = "Moderate", f"Above acceptable {limit}, within {permissible} only if no alternate source is available."
             else:
                 status, explanation = "Critical", f"Value exceeds the configured limit {permissible or limit}."
         out[param] = {"value": value, "status": status, "reference": rule["label"], "explanation": explanation}
@@ -50,28 +50,44 @@ def overall_status(assessment):
         return "Moderate"
     return "Good"
 
+# Intake bounds mirror the manual form, not regulatory limits.
+INPUT_BOUNDS = dict(zip(PARAMETERS, [(0, 14), (-10, 60), (0, 30), (0, 500), (0, 10000)]))
+
+
+def valid_station(value):
+    return isinstance(value, str) and 0 < len(value.strip()) <= 120 and value.isprintable()
+
+
 def validate_frame(df):
     required = ["station", "timestamp"] + PARAMETERS
     missing = [c for c in required if c not in df.columns]
     if missing:
         raise ValueError("Missing required columns: " + ", ".join(missing))
-    out = df.copy()
-    out["timestamp"] = pd.to_datetime(out["timestamp"], errors="coerce", utc=True)
-    # Keep bad timestamp rows visible so quality reporting can explain exclusions.
-    out["timestamp_valid"] = out["timestamp"].notna()
-    invalid_cells = 0
-    for p in PARAMETERS:
-        raw = out[p]
-        converted = pd.to_numeric(raw, errors="coerce")
-        invalid_cells += int((raw.notna() & converted.isna()).sum())
-        out[p] = converted
-    if "latitude" not in out: out["latitude"] = pd.NA
-    if "longitude" not in out: out["longitude"] = pd.NA
-    out["latitude"] = pd.to_numeric(out["latitude"], errors="coerce")
-    out["longitude"] = pd.to_numeric(out["longitude"], errors="coerce")
+    out = df[required + [k for k in ("latitude", "longitude") if k in df]].copy()
+    out["station_valid"] = out.station.map(valid_station)
+    out["station"] = out.station.astype("string").str.strip()
+    out["timestamp"] = pd.to_datetime(out.timestamp.astype(str), format="ISO8601", errors="coerce", utc=True)
+    out["timestamp_valid"] = out.timestamp.notna()
+    out["invalid_parameter_cells"] = 0
+    out["missing_parameter_count"] = 0
+    out["coordinates_valid"] = True
+    for key, bounds in {**INPUT_BOUNDS, "latitude": (-90, 90), "longitude": (-180, 180)}.items():
+        if key not in out:
+            out[key] = np.nan
+        raw = out[key]
+        blank = raw.isna() | raw.astype(str).str.strip().eq("")
+        numeric = pd.to_numeric(raw, errors="coerce")
+        invalid = ~blank & (~numeric.between(*bounds) | raw.map(lambda v: isinstance(v, bool)))
+        if key in PARAMETERS:
+            out["invalid_parameter_cells"] += invalid.astype(int)
+            out["missing_parameter_count"] += blank.astype(int)
+        else:
+            out["coordinates_valid"] &= ~invalid
+        out[key] = numeric.mask(invalid | blank).astype(float)
+    out["coordinates_valid"] &= out.latitude.isna() == out.longitude.isna()
+    out["row_valid"] = (out.timestamp_valid & out.station_valid & out.coordinates_valid
+                        & out.invalid_parameter_cells.eq(0) & out.missing_parameter_count.lt(len(PARAMETERS)))
     out["record_id"] = range(1, len(out) + 1)
-    out["missing_parameter_count"] = out[PARAMETERS].isna().sum(axis=1)
-    out["invalid_parameter_cells"] = invalid_cells
     out["overall_status"] = "Not rated"
     return out
 
@@ -83,7 +99,12 @@ def forecast_series(df, parameter, periods=24):
     if len(series) < 5:
         return pd.DataFrame(columns=["timestamp", "forecast"]), "At least five valid observations are needed."
     series = series.tail(200)
-    x = (series["timestamp"] - series["timestamp"].min()).dt.total_seconds().to_numpy() / 3600
+    if series.timestamp.nunique() < 2:
+        return pd.DataFrame(columns=["timestamp", "forecast"]), "Distinct observation times are required."
+    if series.timestamp.max().value + periods * 3600000000000 > pd.Timestamp.max.value:
+        return pd.DataFrame(columns=["timestamp", "forecast"]), "Projection exceeds the supported timestamp range."
+    origin = series.timestamp.min()
+    x = np.array([(t.value - origin.value) / 3.6e12 for t in series.timestamp])
     y = series[parameter].to_numpy(dtype=float)
     slope, intercept = np.polyfit(x, y, 1)
     # The horizon is expressed in hours. Emit hourly estimates so 24 h, 7 d,
@@ -91,4 +112,9 @@ def forecast_series(df, parameter, periods=24):
     future_x = x[-1] + np.arange(1, periods + 1)
     future_y = slope * future_x + intercept
     future_ts = [series["timestamp"].max() + pd.Timedelta(i, unit="h") for i in range(1, periods+1)]
-    return pd.DataFrame({"timestamp": future_ts, "forecast": future_y}), "Linear trend estimate; uncertainty is not quantified."
+    message = (f"Linear trend estimate from {len(series)} observations, {series.timestamp.min()} to "
+               f"{series.timestamp.max()}. Uncertainty is not quantified.")
+    low, high = INPUT_BOUNDS[parameter]
+    if not np.isfinite(future_y).all() or future_y.min() < low or future_y.max() > high:
+        message += " Warning: extrapolation exceeds the supported measurement range."
+    return pd.DataFrame({"timestamp": future_ts, "forecast": future_y}), message

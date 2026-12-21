@@ -11,7 +11,7 @@ from .agents import AquaSenseModel
 from .analytics import filter_observations
 from .engine import overall_status
 from .interpretation import build_interpretation
-from .sources import load_sample
+from .sources import load_sample, spreadsheet_frame
 from .standards import PARAMETERS, PROFILES
 from .theme import STATUS_COLORS
 
@@ -130,9 +130,10 @@ def analytics_preview(frame, build_figure):
         st.html(f'<strong>{icon("chart")} Analytics Preview</strong>', width="content")
         period = st.segmented_control("Trend period", ["1H", "6H", "24H", "7D", "30D"],
                                       default="30D", label_visibility="collapsed")
-    window = pd.Timedelta((period or "30D").lower())
-    subset = frame[frame.timestamp >= frame.timestamp.max() - window]
-    st.html("<b>Water-Quality Trends</b> · scaled per parameter")
+    hours = {"1H": 1, "6H": 6, "24H": 24, "7D": 168, "30D": 720}[period or "30D"]
+    cutoff = frame.timestamp.max().value - hours * 3_600_000_000_000
+    subset = frame[frame.timestamp.map(lambda t: t.value >= cutoff)]
+    st.html("<b>Water-Quality Trends</b> · scaled per parameter (constant series at 50%)")
     trends(subset, build_figure, True)
     st.html("<b>pH change from previous reading</b>")
     changes = pd.to_numeric(subset["pH"], errors="coerce").diff()
@@ -233,7 +234,7 @@ def render_home(ensure_dataset_loaded, build_figure):
                         if "overall_status" not in export:
                             export["overall_status"] = export.assessment.map(overall_status)
                         columns = ["station", "timestamp", "overall_status", *PARAMETERS]
-                        st.download_button("Export (CSV)", export[columns].to_csv(index=False).encode("utf8"),
+                        st.download_button("Export (CSV)", spreadsheet_frame(export[columns], source, state.selected_profile).to_csv(index=False).encode("utf8"),
                                            "aquasense_dataset.csv", "text/csv", icon=":material/download:")
                         action("Generate Report", "homeGenerate", "Reports & Exports", symbol="description")
                         action("Upload Data", "homeUpload", "Data Source", symbol="upload_file")
@@ -269,12 +270,12 @@ def render_home(ensure_dataset_loaded, build_figure):
                 st.html(f"""<strong>Water-Quality Interpretation</strong>{badge}
                     <p>{escape(result['explanation'])}</p>{escape(result['limitations'])}""")
 
-        recent = "No alerts in this dataset."
+        recent = "No screening flags in this dataset."
         if alerts:
             date, alert = alerts[-1]
             recent = f"{date:%d %b %Y} · {escape(alert['parameter'])} · {escape(alert['status'])}"
         for col, (symbol, heading, text, label, page) in zip(st.columns(3), [
-            ("bell", "Alerts", f"{len(alerts)} active observation alerts<br>{recent}", "View Alerts", "Alerts & Notifications"),
+            ("bell", "Alerts", f"{len(alerts)} screening flags (including resolved)<br>{recent}", "View Alerts", "Alerts & Notifications"),
             ("file", "Reports", "Generate a PDF with assessments, trends and screening limitations.", "Generate Report", "Reports & Exports"),
             ("data", "Datasets / Upload", "Dataset Mode supports CSV, XLS and XLSX observation files.", "Upload Data", "Data Source"),
         ]):

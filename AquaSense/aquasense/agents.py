@@ -54,7 +54,7 @@ class AlertAgent(PipelineAgent):
     def process(self, row):
         result = dict(row)
         result["alerts"] = [
-            {"parameter": k, "status": v["status"], "value": v.get("value"), "reason": v["explanation"]}
+            {"parameter": k, "status": v["status"], "value": v.get("value"), "reason": v["explanation"], "threshold": v["reference"]}
             for k, v in result.get("assessment", {}).items()
             if v["status"] in ("Moderate", "Critical")
         ]

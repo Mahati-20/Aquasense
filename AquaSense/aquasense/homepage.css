@@ -25,7 +25,7 @@ header:has(+ * .st-key-aquaHome), body:has(.st-key-aquaHome) header[data-testid=
     & .st-key-homeNav {padding:15px var(--pad);justify-content:space-between;gap:6px;background:white}
     & div.stButton > button {padding:11px 18px;background:white;border:1px solid #b3dce9;color:#006da8}
     & .st-key-homeNav div.stButton > button {border:0;color:var(--ink);padding:10px}
-    & div.stButton > button[kind=primary] {background:linear-gradient(110deg,#0079d0,#008982);color:white;border:0;box-shadow:0 6px 15px #087fa728;padding:13px 21px}
+    & div.stButton > button[kind=primary] {background:linear-gradient(110deg,#0067b0,#006962);color:white;border:0;box-shadow:0 6px 15px #087fa728;padding:13px 21px}
     & div.stButton > button:hover {filter:brightness(.95);transform:translateY(-1px)}
     & .rating {background:#f4f8fa;border:1px solid currentColor}
 
@@ -69,10 +69,10 @@ header:has(+ * .st-key-aquaHome), body:has(.st-key-aquaHome) header[data-testid=
     & .st-key-homeHero:after {content:"";position:absolute;inset:0 0 0 40%;z-index:-1;mask-image:linear-gradient(90deg,transparent,#000 20%);
         background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 300' preserveAspectRatio='none'%3E%3Cpath fill='%2308ddd5' opacity='.29' d='M0 230Q100 150 264 240T580 259C780 160 840 38 1000 26V68C812 70 760 233 540 300H300Q150 180 0 280Z'/%3E%3C/svg%3E") center/100% 100%}
     & h1 {margin:0;padding:0;font:800 clamp(32px,2.7vw,52px)/1.14 "Segoe UI",sans-serif!important;letter-spacing:-.04em}
-    & h1 span {background:linear-gradient(110deg,#006971,#00b69d);background-clip:text;color:transparent}
+    & h1 span {background:linear-gradient(110deg,#006971,#00776d);background-clip:text;color:transparent}
     & .intro {font-size:clamp(16px,1.24vw,23px);color:#405d79;line-height:1.32;margin:7px 0}
     & .st-key-homeHero div.stButton button {padding:9px 28px;border:1px solid teal}
-    & .st-key-homeHero div.stButton button[kind=primary] {background:linear-gradient(#08b9a7,#007478)}
+    & .st-key-homeHero div.stButton button[kind=primary] {background:linear-gradient(#00756b,#005b60)}
     & .heroFacts {flex-wrap:wrap;margin-top:6px;font-size:14px}
     & .heroFacts em {height:18px;border-left:1px solid #96bace;margin:0 19px}
     & .strip,.tiles {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:1.25vw}
@@ -81,7 +81,7 @@ header:has(+ * .st-key-aquaHome), body:has(.st-key-aquaHome) header[data-testid=
         background:linear-gradient(120deg,white,color-mix(in srgb,var(--tone) 5%,white));box-shadow:0 5px 10px #14547610}
     & .strip strong {font-size:clamp(12px,.89vw,17px);letter-spacing:-.025em}
     & .strip b {font-size:clamp(21px,1.7vw,33px);color:#101619}
-    & .strip small,.st-key-homeAgents small {color:#006952;background:#def9ee;padding:3px 6px;border-radius:6px;margin-left:9px}
+    & .strip small,.st-key-homeAgents small {color:#005846;background:#def9ee;padding:3px 6px;border-radius:6px;margin-left:9px}
     & .strip img {float:right;width:37%;max-height:42px}
     & .st-key-homeGrid {padding-inline:1.8vw;font-size:13px}
     & :is(.st-key-homeGraph,.st-key-homeNotices,.st-key-homeAgents,.st-key-homeTools,.st-key-homeTrend,.st-key-homeSummary,.st-key-homeRating,.st-key-home_bell,.st-key-home_data,.st-key-home_file,article,.why) {

@@ -1,6 +1,6 @@
 # AquaSense — Smarter Water. Better Decisions.
 
-A desktop-first water-quality monitoring prototype built with **Solara**, **Mesa**, Python and SQLite. It uses four actual Mesa agents and exactly five parameters:
+A water-quality screening application built with **Streamlit**, **Mesa**, Python 3.12 and SQLite. It uses four actual Mesa agents and exactly five parameters:
 
 - pH
 - Temperature (°C)
@@ -12,32 +12,38 @@ A desktop-first water-quality monitoring prototype built with **Solara**, **Mesa
 
 1. Install Python 3.12 (`run.bat` creates its environment with `py -3.12`).
 2. Open this folder in PowerShell or VS Code.
-3. Run `\.\run.bat` (or double-click `run.bat`).
-4. Open `http://localhost:8765`. If that port is occupied, stop the other app or change the `--port` argument in `run.bat`.
+3. Run `.\run.bat` (or double-click `run.bat`).
+4. Open `http://127.0.0.1:8501`. If that port is occupied, stop the other app or set `AQUASENSE_PORT` before running the launcher.
 
 Manual setup from this folder:
 
 ```powershell
 py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install --upgrade pip
 .venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe -m solara run app.py --port 8765
+.venv\Scripts\python.exe -m streamlit run streamlit_app.py --server.address 127.0.0.1
 ```
 
 Run checks from this folder:
 
 ```powershell
-.venv\Scripts\python.exe -m unittest discover -s tests -v
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pytest -q tests
 .venv\Scripts\python.exe -m compileall -q . -x '\\.venv\\'
 ```
+
+## Private sessions
+
+Use the nested Streamlit app. The legacy Solara UI has shared local storage and is for trusted offline use only. Each Streamlit session gets its own SQLite file under `.private` or `AQUASENSE_DATA_DIR`. Download results before leaving. Inactive files become eligible for removal after 24 hours. A browser refresh or service restart can end access sooner. See the [operations guide](../AQUASENSE_DEPLOYMENT_GUIDE.md) for migration, recovery, retention and Render.
 
 ## Data sources and limitations
 
 - `data/sample_water_quality.csv` contains **synthetic Sample/Demo Data**. It is not CPCB data and the interface labels it as sample data.
 - CSV, XLSX and XLS uploads are supported. Source identity, timestamps and data-quality counts are shown. The uploaded file on disk is not changed.
 - The CPCB public RTWQMS dashboard is linked in the app. Automatic CPCB retrieval is unavailable because a supported public read API/download method has not been verified. AquaSense does not scrape an undocumented endpoint or label sample data as live CPCB observations.
-- The source page can label a user-selected file as uploaded CPCB observations; this label is not authenticated. Manual refresh reprocesses the loaded file and never creates new measurements. CPCB station cadence varies; use the timestamps in the supplied file.
+- Use the sample headers exactly. Supply an ISO date or timestamp, a station name, one or more measurements and optionally both coordinates. The first sheet is used. Maximum 5 MiB, 5,000 rows, 25 MB expanded XLSX. Use blank cells for missing values. Timestamps without an offset are interpreted as UTC.
 - Analytics provides UTC date windows and custom ranges, multi-station filters, parameter trends, monthly statistics, Indian calendar season summaries and non-ML trend estimates. The seasonal groups are analytical calendar groupings.
-- Reports export CSV, Excel and PDF. PDF reports are scoped to the selected Dataset or Manual mode and exclude Simulation records. Alert and agent sections use that mode's saved history.
+- Reports export CSV, Excel and PDF. PDF reports are scoped to the selected Dataset or Manual mode and exclude Simulation records. Alerts describe the selected readings. Activity counts cover the session mode.
 - Demo station coordinates only apply to the included sample dataset. Uploaded records need valid coordinates to appear on the map.
 - Simulation records and activity use a separate `Simulation` database mode.
 
@@ -57,7 +63,7 @@ Five parameters cannot certify drinking-water potability. Microbiological and ad
 - `aquasense/interpretation.py`: shared plain-language screening summaries derived from the existing assessment results.
 - `aquasense/reports.py`: ReportLab PDF generation from mode-scoped observations and the shared interpretation summary.
 - `aquasense/theme.py`: the centralized light-blue palette, status surfaces, chart colours and agent colours.
-- `app.py`: Solara navigation, dashboard, simulation and report downloads.
+- `streamlit_app.py`: public entry point. The existing Solara app.py is retained for local use.
 - `data/`: synthetic sample dataset.
 - `tests/`: unit, persistence, CSV/Excel/PDF and Solara route-render checks.
 

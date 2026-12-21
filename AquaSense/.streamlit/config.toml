@@ -1,5 +1,5 @@
 [theme]
-primaryColor = "#0784C7"
+primaryColor = "#006999"
 backgroundColor = "#DCEEFF"
 secondaryBackgroundColor = "#EAF5FF"
 textColor = "#12304A"
@@ -7,9 +7,12 @@ font = "sans serif"
 
 [server]
 headless = true
-enableCORS = false
-enableXsrfProtection = false
-maxUploadSize = 50
+enableCORS = true
+enableXsrfProtection = true
+maxUploadSize = 5
 
 [browser]
 gatherUsageStats = false
+
+[client]
+showErrorDetails = "none"

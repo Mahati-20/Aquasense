@@ -11,6 +11,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+import hashlib
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -19,9 +20,10 @@ import streamlit as st
 
 # AquaSense backend imports
 from aquasense.standards import PARAMETERS, PROFILES
-from aquasense.sources import load_sample, load_upload, deduplicate_observations, cpcb_connection_status
-from aquasense.engine import assess_observation, overall_status, forecast_series, validate_frame
+from aquasense.sources import spreadsheet_frame, load_sample, load_upload, deduplicate_observations, cpcb_connection_status
+from aquasense.engine import valid_station, assess_observation, overall_status, forecast_series, validate_frame
 from aquasense.agents import AquaSenseModel
+from aquasense.privacy import bind_session
 from aquasense.database import init_db, save_run, read_table, load_observations, update_alert
 from aquasense.theme import THEME, STATUS_COLORS, STATUS_SURFACES, PARAMETER_COLORS, AGENT_COLORS, css_variables
 from aquasense.analytics import DATE_RANGES, filter_observations, monthly_summary, seasonal_summary
@@ -29,6 +31,7 @@ from aquasense.interpretation import build_interpretation
 from aquasense.reports import generate_pdf_report
 
 # Initialize database schema safely without modifying existing records
+bind_session(st.session_state)
 init_db()
 
 # --------------------------------------------------
@@ -169,6 +172,15 @@ def inject_custom_css():
         {css_variables()}
     }}
 
+    button:focus-visible, a:focus-visible, input:focus-visible {{
+        outline: 3px solid #00528c !important; outline-offset: 3px;
+    }}
+    button[kind="primary"] :is(p,div,span) {{ color:white !important; }}
+    [data-testid="stCaptionContainer"] p, [data-testid="stSidebar"] p,
+    .sidebar-nav-header, .pipeline-step, code {{color:#254965 !important;}}
+    [data-baseweb="tag"] span, [data-testid="stMultiSelect"] span[title] {{color:white !important;}}
+    [data-testid="stCaptionContainer"] {{opacity:1 !important;}}
+    .maplibregl-ctrl-attrib-inner a, .mapboxgl-ctrl-attrib a {{text-decoration:underline !important;}}
     /* Global base */
     html, body, [data-testid="stAppViewContainer"] {{
         background-color: #DCEEFF !important;
@@ -404,6 +416,7 @@ def process_frame_internal(df, source, selected_profile, target_mode):
         result["overall_status"] = overall_status(result["assessment"])
         results.append(result)
 
+    duplicate_count += df.attrs.get("quality", {}).get("Duplicates", 0)
     save_run(target_mode, source, selected_profile, results, model.activity, duplicate_count)
     return results, model.activity, duplicate_count
 
@@ -437,14 +450,11 @@ def reprocess_current_dataset():
 def reprocess_user_rows():
     """Re-evaluate all manual readings in User Mode when profile changes."""
     if st.session_state.user_rows:
-        updated = []
-        for r in st.session_state.user_rows:
-            row_dict = dict(r)
-            row_dict["assessment"] = assess_observation(
-                row_dict, st.session_state.selected_profile, st.session_state.custom_rules
-            )
-            row_dict["overall_status"] = overall_status(row_dict["assessment"])
-            updated.append(row_dict)
+        model = AquaSenseModel(st.session_state.selected_profile, st.session_state.custom_rules)
+        updated = [model.process_observation(row) for row in st.session_state.user_rows]
+        for row in updated:
+            row["overall_status"] = overall_status(row["assessment"])
+        save_run("Manual", "Manual Entry", st.session_state.selected_profile, updated, model.activity)
         st.session_state.user_rows = updated
         st.session_state.notice = f"User Mode readings re-assessed under {st.session_state.selected_profile}."
 
@@ -462,9 +472,9 @@ def add_user_reading(station_name, param_dict):
     result = model.process_observation(row)
     result["overall_status"] = overall_status(result["assessment"])
 
-    st.session_state.user_rows = st.session_state.user_rows + [result]
     save_run("Manual", "Manual Entry", st.session_state.selected_profile, [result], model.activity)
-    st.session_state.notice = f"Manual observation recorded for station '{row['station']}'. Status: {result['overall_status']}."
+    st.session_state.user_rows = st.session_state.user_rows + [result]
+    st.session_state.notice = f"Manual observation recorded. Status: {result['overall_status']}."
 
 
 def get_current_mode_results():
@@ -549,6 +559,12 @@ def render_interpretation_card(rows):
         st.info("No observation records available to assess.")
         return
 
+    latest = max(rows, key=lambda row: pd.Timestamp(row["timestamp"]))
+    latest_result = build_interpretation([latest], st.session_state.selected_profile, st.session_state.custom_rules)
+    worst = max((row.get("overall_status", "Not rated") for row in rows),
+                key=lambda x: {"Good": 1, "Moderate": 2, "Critical": 3}.get(x, 0))
+    st.write("Latest observation", latest["timestamp"], latest_result["status"])
+    st.caption(f"Historical worst recorded status in selection: {worst}. Assessment below covers the entire selection.")
     result = build_interpretation(rows, st.session_state.selected_profile, st.session_state.custom_rules)
     status_slug = result["status"].lower().replace(" ", "-")
 
@@ -586,7 +602,7 @@ def render_interpretation_card(rows):
             "Selected Criterion": item["limit"],
             "Interpretation": item["explanation"],
         })
-    st.dataframe(pd.DataFrame(param_table), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(param_table), width="stretch", hide_index=True)
 
     # Bullet points summary
     col_a, col_b = st.columns(2)
@@ -653,7 +669,7 @@ def render_stage_mode_selection():
             """,
             unsafe_allow_html=True,
         )
-        if st.button("SELECT DATASET MODE →", key="btn_select_dataset", type="primary", use_container_width=True):
+        if st.button("SELECT DATASET MODE →", key="btn_select_dataset", type="primary", width="stretch"):
             st.session_state.selected_mode = "Dataset Mode"
             st.session_state.stage = "dashboard"
             st.session_state.selected_page = "Overview"
@@ -683,7 +699,7 @@ def render_stage_mode_selection():
             """,
             unsafe_allow_html=True,
         )
-        if st.button("SELECT USER MODE →", key="btn_select_user", type="primary", use_container_width=True):
+        if st.button("SELECT USER MODE →", key="btn_select_user", type="primary", width="stretch"):
             st.session_state.selected_mode = "User Mode"
             st.session_state.stage = "dashboard"
             st.session_state.selected_page = "Overview"
@@ -692,7 +708,7 @@ def render_stage_mode_selection():
     st.markdown("<div style='height: 36px;'></div>", unsafe_allow_html=True)
     c1, c2, c3 = st.columns([1, 1, 1])
     with c2:
-        if st.button("← Back to Landing Page", key="btn_back_landing", use_container_width=True):
+        if st.button("← Back to Landing Page", key="btn_back_landing", width="stretch"):
             st.session_state.stage = "landing"
             st.rerun()
 
@@ -715,6 +731,7 @@ def render_stage_dashboard():
             unsafe_allow_html=True,
         )
 
+        st.caption("Private anonymous session. Download before leaving. Refresh or restart can end access. Inactive stores expire after 24 hours on subsequent use.")
         # Profile Selector
         profiles_list = list(PROFILES.keys())
         current_profile_idx = profiles_list.index(st.session_state.selected_profile) if st.session_state.selected_profile in profiles_list else 0
@@ -726,11 +743,9 @@ def render_stage_dashboard():
         )
         if new_profile != st.session_state.selected_profile:
             st.session_state.selected_profile = new_profile
-            # Trigger re-assessment across active mode
-            if st.session_state.selected_mode == "Dataset Mode":
-                reprocess_current_dataset()
-            else:
-                reprocess_user_rows()
+            # Both modes share the profile. Never leave the inactive mode stale.
+            reprocess_current_dataset()
+            reprocess_user_rows()
             st.rerun()
 
         st.markdown("---")
@@ -767,11 +782,11 @@ def render_stage_dashboard():
         st.markdown("---")
 
         # Mode switching and return buttons
-        if st.button("⇄ Switch Mode", use_container_width=True):
+        if st.button("⇄ Switch Mode", width="stretch"):
             st.session_state.stage = "mode_selection"
             st.rerun()
 
-        if st.button("🏠 Landing Page", use_container_width=True):
+        if st.button("🏠 Landing Page", width="stretch"):
             st.session_state.stage = "landing"
             st.rerun()
 
@@ -849,6 +864,9 @@ def render_page_overview():
                         "Turbidity (NTU)": None if omit_turb else turb_val,
                         "Electrical Conductivity (µS/cm)": None if omit_ec else ec_val,
                     }
+                    if not valid_station(station_val) or all(v is None for v in param_dict.values()):
+                        st.error("Enter a printable station name (1–120 characters) and at least one measurement.")
+                        return
                     add_user_reading(station_val, param_dict)
                     st.rerun()
 
@@ -891,7 +909,7 @@ def render_page_overview():
                     "overall_status": r.get("overall_status"),
                     **{p: r.get(p) for p in PARAMETERS},
                 })
-            st.dataframe(pd.DataFrame(history_data), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(history_data), width="stretch", hide_index=True)
 
             if st.button("🔄 Reprocess Manual Readings Against Current Profile"):
                 reprocess_user_rows()
@@ -966,7 +984,7 @@ def render_page_overview():
         st.markdown("### Latest Observations")
         cols_to_show = ["station", "timestamp", "overall_status"] + PARAMETERS
         display_df = df[[c for c in cols_to_show if c in df]].tail(15)
-        st.dataframe(display_df, use_container_width=True, hide_index=True)
+        st.dataframe(display_df, width="stretch", hide_index=True)
 
         if st.button("🔄 Reprocess Dataset Against Current Profile"):
             reprocess_current_dataset()
@@ -999,7 +1017,7 @@ def render_page_live_monitoring():
 
     st.markdown("### Recent Observations (Last 30)")
     cols_to_show = ["station", "timestamp", "overall_status"] + PARAMETERS
-    st.dataframe(df.tail(30)[[c for c in cols_to_show if c in df]], use_container_width=True, hide_index=True)
+    st.dataframe(df.tail(30)[[c for c in cols_to_show if c in df]], width="stretch", hide_index=True)
 
 
 # --------------------------------------------------
@@ -1028,7 +1046,8 @@ def render_page_station_comparison():
 
         if not valid_coords.empty:
             st.markdown("### Geographic Station Distribution")
-            stations_map = valid_coords.drop_duplicates("station")
+            st.caption("Latest geolocated reading per station. The map uses external OpenStreetMap tiles.")
+            stations_map = valid_coords.sort_values("timestamp").drop_duplicates("station", keep="last")
             fig = px.scatter_mapbox(
                 stations_map,
                 lat="latitude",
@@ -1047,16 +1066,22 @@ def render_page_station_comparison():
                 margin=dict(l=0, r=0, t=30, b=0),
             )
             apply_chart_theme(fig)
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
         else:
             st.info("No valid station coordinates (latitude/longitude) are available in this selection. No locations are guessed.")
     else:
         st.info("User Mode GPS mapping is optional. Stations will appear on map when coordinates are supplied.")
 
     if "station" in df:
+        df[PARAMETERS] = df[PARAMETERS].apply(pd.to_numeric, errors="coerce")
         st.markdown("### Station Parameter Averages")
         summary = df.groupby("station")[PARAMETERS].mean(numeric_only=True).round(3).reset_index()
-        st.dataframe(summary, use_container_width=True, hide_index=True)
+        st.dataframe(summary, width="stretch", hide_index=True)
+        parameter = st.selectbox("Station comparison parameter", PARAMETERS)
+        if summary[parameter].notna().any():
+            st.plotly_chart(px.bar(summary, x="station", y=parameter, title=f"Station means · {parameter}"))
+        else:
+            st.info("No valid measurements for this comparison.")
 
 
 # --------------------------------------------------
@@ -1087,9 +1112,9 @@ def render_page_analytics():
     if date_range_choice == "Custom date range":
         cc1, cc2 = st.columns(2)
         with cc1:
-            start_date = st.text_input("Start date (YYYY-MM-DD)", value="2026-01-01")
+            start_date = st.date_input("Start date (UTC)", value=pd.to_datetime(df.timestamp, utc=True).min().date(), min_value=None, max_value=None)
         with cc2:
-            end_date = st.text_input("End date (YYYY-MM-DD)", value="2026-12-31")
+            end_date = st.date_input("End date (UTC)", value=pd.to_datetime(df.timestamp, utc=True).max().date(), min_value=None, max_value=None)
 
         if start_date and end_date and end_date < start_date:
             st.warning("End date must be on or after start date.")
@@ -1112,30 +1137,36 @@ def render_page_analytics():
     )
 
     if not filtered_df.empty:
+        render_interpretation_card(filtered_df.to_dict("records"))
         # Plotly time series chart
         fig = build_parameter_figure(filtered_df, param_choice)
         if fig is not None:
             # Trend pattern description
             vals = pd.to_numeric(filtered_df.get(param_choice, pd.Series(dtype=float)), errors="coerce").dropna()
             count = len(vals)
-            if count >= 2:
+            if count >= 2 and filtered_df.station.nunique() == 1:
                 delta = vals.iloc[-1] - vals.iloc[0]
                 direction = "increasing" if delta > 0 else "decreasing" if delta < 0 else "stable"
-                st.caption(f"The filtered observations show an {direction} pattern across {count} valid readings. This is descriptive and does not establish causation.")
-            st.plotly_chart(fig, use_container_width=True)
+                st.caption(f"First-to-last change is {direction} across {count} valid readings. This is descriptive and does not establish causation.")
+            st.plotly_chart(fig, width="stretch")
+
+            st.plotly_chart(px.box(filtered_df, x="station", y=param_choice,
+                                   title=f"Distribution by station · {param_choice}"))
+        else:
+            st.info("No valid readings for the selected parameter.")
 
         st.markdown("### Parameter Statistics (Filtered)")
-        st.dataframe(filtered_df[PARAMETERS].describe().round(3), use_container_width=True)
+        st.dataframe(filtered_df[PARAMETERS].describe().round(3), width="stretch")
 
         col_m, col_s = st.columns(2)
         with col_m:
             st.markdown("### Monthly Summaries")
             monthly = monthly_summary(filtered_df)
-            st.dataframe(monthly, use_container_width=True, hide_index=True)
+            st.dataframe(monthly, width="stretch", hide_index=True)
         with col_s:
             st.markdown("### Seasonal Summary")
             seasonal = seasonal_summary(filtered_df, param_choice)
-            st.dataframe(seasonal, use_container_width=True, hide_index=True)
+            st.dataframe(seasonal, width="stretch", hide_index=True)
 
         # Forecast section
         st.markdown("---")
@@ -1148,12 +1179,16 @@ def render_page_analytics():
             hours_map = {"24 hours": 24, "7 days": 168, "30 days": 720}
             horizon_hours = hours_map[horizon_choice]
 
+        forecast_station = st.selectbox("Projection station", sorted(filtered_df.station.unique()))
         forecast_df, f_msg = forecast_series(
-            filtered_df.assign(timestamp=pd.to_datetime(filtered_df["timestamp"], utc=True)),
+            filtered_df.loc[filtered_df.station == forecast_station],
             param_choice,
             periods=horizon_hours,
         )
-        st.info(f_msg)
+        if "Warning:" in f_msg:
+            st.warning(f_msg)
+        else:
+            st.info(f_msg)
 
         if not forecast_df.empty:
             fig_fc = px.line(
@@ -1165,7 +1200,7 @@ def render_page_analytics():
             )
             fig_fc.update_traces(line_color=THEME["brand_cyan"], line_dash="dot")
             apply_chart_theme(fig_fc)
-            st.plotly_chart(fig_fc, use_container_width=True)
+            st.plotly_chart(fig_fc, width="stretch")
     else:
         st.info("No observations match the selected filters.")
 
@@ -1246,9 +1281,10 @@ def render_page_agent_network():
         unsafe_allow_html=True,
     )
 
+    st.caption("Counts above reflect the displayed log, limited to 300 recent actions. They do not indicate live agent activity.")
     st.markdown("### Recent Agent Execution Log (SQLite Table: `agent_activity`)")
     if activity:
-        st.dataframe(pd.DataFrame(activity), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(activity), width="stretch", hide_index=True)
     else:
         st.info("No agent activities match the selected filters.")
 
@@ -1267,19 +1303,27 @@ def render_page_alerts():
             active_alerts.append({
                 "station": r.get("station"),
                 "timestamp": r.get("timestamp"),
+                "profile": st.session_state.selected_profile,
+                "source": st.session_state.dataset_source if st.session_state.selected_mode == "Dataset Mode" else "Manual Entry",
                 **a,
             })
 
-    st.markdown("### Active Observation Alerts (Current Loaded Observations)")
+    st.markdown("### Screening flags in loaded readings (including resolved history)")
     if active_alerts:
         alert_df = pd.DataFrame(active_alerts)
-        st.dataframe(alert_df, use_container_width=True, hide_index=True)
+        st.dataframe(alert_df, width="stretch", hide_index=True)
     else:
         st.success("No Moderate or Critical alerts in the currently loaded records.")
 
+    open_count = read_table("SELECT COUNT(*) AS n FROM alerts WHERE resolved=0")[0]["n"]
+    if open_count:
+        st.info(f"{open_count} unresolved alerts across session modes.")
+    else:
+        st.success("No Active Alerts")
     # Saved Alert History in SQLite with interactive filtering
     st.markdown("---")
-    st.markdown("### Saved Alert History (SQLite Table: `alerts`)")
+    st.markdown("### Saved Alert History")
+    st.caption("Up to 300 newest matching records across profiles, including previously loaded data.")
 
     f1, f2, f3, f4 = st.columns(4)
     with f1:
@@ -1313,8 +1357,18 @@ def render_page_alerts():
         where_clauses.append("parameter=?")
         sql_params.append(chosen_param)
 
+    stations = read_table("SELECT DISTINCT station FROM alerts ORDER BY station")
+    station = st.selectbox("Alert station", [None] + [r["station"] for r in stations],
+                           format_func=lambda v: v if v is not None else "All stations")
+    days = st.date_input("Alert date range (UTC)", value=())
+    if station is not None:
+        where_clauses.append("station=?")
+        sql_params.append(station)
+    if days:
+        where_clauses.append("date(timestamp) BETWEEN ? AND ?")
+        sql_params.extend([days[0].isoformat(), days[-1].isoformat()])
     if chosen_workflow == "Unacknowledged":
-        where_clauses.append("acknowledged=0")
+        where_clauses.append("acknowledged=0 AND resolved=0")
     elif chosen_workflow == "Acknowledged":
         where_clauses.append("acknowledged=1")
     elif chosen_workflow == "Resolved":
@@ -1323,8 +1377,8 @@ def render_page_alerts():
     where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
     saved = read_table(
         f"""
-        SELECT id, mode, station, timestamp, parameter, status, value, reason, acknowledged, resolved
-        FROM alerts
+        SELECT * FROM (SELECT a.*, o.profile, o.source FROM alerts a
+              JOIN observations o ON a.observation_id=o.id)
         {where_sql}
         ORDER BY id DESC
         LIMIT 300
@@ -1334,7 +1388,11 @@ def render_page_alerts():
 
     if saved:
         saved_df = pd.DataFrame(saved)
-        st.dataframe(saved_df, use_container_width=True, hide_index=True)
+        saved_df["criterion"] = [
+            (PROFILES[row["profile"]]["rules"].get(row["parameter"]) or {}).get("label", "Not rated")
+            for row in saved
+        ]
+        st.dataframe(saved_df, width="stretch", hide_index=True)
 
         # Alert Workflow Actions
         unack = [a for a in saved if not a["acknowledged"] or not a["resolved"]]
@@ -1395,6 +1453,8 @@ def render_page_simulation():
     st.markdown("## Simulation Controls")
     st.markdown("Simulation experiments are synthetic and stored under mode `'Simulation'` separate from Dataset and Manual records.")
 
+    st.info("Event-driven simulation. Start, Resume and Single Step each process one synthetic reading. "
+            "Pause and Stop mark playback state. Reset clears the playback view only. No background sensor runs.")
     scenario_choice = st.selectbox(
         "Predefined Water Quality Scenario",
         options=list(SIMULATION_PRESETS.keys()),
@@ -1405,7 +1465,7 @@ def render_page_simulation():
     # Display scenario values
     values = SIMULATION_PRESETS[scenario_choice]
     scenario_table = [{"Parameter": p, "Scenario Value": v} for p, v in zip(PARAMETERS, values)]
-    st.dataframe(pd.DataFrame(scenario_table), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(scenario_table), width="stretch", hide_index=True)
 
     # Optional parameter customization
     with st.expander("🛠 Optional: Customize Parameter Values for Simulation"):
@@ -1425,31 +1485,31 @@ def render_page_simulation():
     # Simulation Action Buttons
     c1, c2, c3, c4, c5, c6 = st.columns(6)
     with c1:
-        if st.button("▶ Start", type="primary", use_container_width=True):
+        if st.button("▶ Start", type="primary", width="stretch"):
             res = process_simulation_run(scenario_choice, st.session_state.selected_profile, custom_sim_vals)
             st.session_state.sim_step += 1
             st.session_state.sim_playback = st.session_state.sim_playback + [res]
             st.session_state.sim_result = res
-            st.session_state.sim_status = "Running"
+            st.session_state.sim_status = "Ready for next step"
             st.rerun()
     with c2:
-        if st.button("⏸ Pause", use_container_width=True):
+        if st.button("⏸ Pause", width="stretch"):
             st.session_state.sim_status = "Paused"
             st.rerun()
     with c3:
-        if st.button("⏹ Stop", use_container_width=True):
+        if st.button("⏹ Stop", width="stretch"):
             st.session_state.sim_status = "Stopped"
             st.rerun()
     with c4:
-        if st.button("⏯ Resume", use_container_width=True):
+        if st.button("⏯ Resume", width="stretch"):
             res = process_simulation_run(scenario_choice, st.session_state.selected_profile, custom_sim_vals)
             st.session_state.sim_step += 1
             st.session_state.sim_playback = st.session_state.sim_playback + [res]
             st.session_state.sim_result = res
-            st.session_state.sim_status = "Running"
+            st.session_state.sim_status = "Ready for next step"
             st.rerun()
     with c5:
-        if st.button("⏭ Single Step", use_container_width=True):
+        if st.button("⏭ Single Step", width="stretch"):
             res = process_simulation_run(scenario_choice, st.session_state.selected_profile, custom_sim_vals)
             st.session_state.sim_step += 1
             st.session_state.sim_playback = st.session_state.sim_playback + [res]
@@ -1457,7 +1517,7 @@ def render_page_simulation():
             st.session_state.sim_status = "Step complete"
             st.rerun()
     with c6:
-        if st.button("🔄 Reset Controls", use_container_width=True):
+        if st.button("🔄 Reset Controls", width="stretch"):
             st.session_state.sim_step = 0
             st.session_state.sim_playback = []
             st.session_state.sim_result = None
@@ -1487,7 +1547,7 @@ def render_page_simulation():
                 "Overall Status": step_res.get("overall_status"),
                 **{p: step_res.get(p) for p in PARAMETERS},
             })
-        st.dataframe(pd.DataFrame(playback_data), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(playback_data), width="stretch", hide_index=True)
 
 
 # --------------------------------------------------
@@ -1533,6 +1593,8 @@ def render_page_reports():
     st.markdown("### Download Data Files")
     d1, d2, d3 = st.columns(3)
 
+    export_source = st.session_state.dataset_source if st.session_state.selected_mode == "Dataset Mode" else "Manual Entry"
+    export_df = spreadsheet_frame(export_df, export_source, st.session_state.selected_profile)
     # 1. CSV Download
     csv_bytes = export_df.to_csv(index=False).encode("utf-8")
     mode_slug = st.session_state.selected_mode.lower().replace(" ", "_")
@@ -1542,7 +1604,7 @@ def render_page_reports():
             data=csv_bytes,
             file_name=f"aquasense_{mode_slug}.csv",
             mime="text/csv",
-            use_container_width=True,
+            width="stretch",
         )
 
     # 2. Excel Download
@@ -1555,18 +1617,20 @@ def render_page_reports():
             data=excel_buffer.getvalue(),
             file_name=f"aquasense_{mode_slug}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+            width="stretch",
         )
 
     # 3. PDF Report Generation
     app_mode_tag = "Dataset" if st.session_state.selected_mode == "Dataset Mode" else "Manual"
-    alerts = read_table("SELECT station, timestamp, parameter, status, value, reason FROM alerts WHERE mode=? ORDER BY id DESC", (app_mode_tag,))
+
     activity_rows = read_table("SELECT agent, COUNT(*) AS count FROM agent_activity WHERE mode=? GROUP BY agent", (app_mode_tag,))
     activity_map = {item["agent"]: item["count"] for item in activity_rows}
 
     interp_rows = rows
     if selected_report_type == "Station-wise report" and filters.get("station") not in (None, "All stations"):
         interp_rows = [r for r in rows if r.get("station") == filters["station"]]
+    alerts = [dict(a, station=r["station"], timestamp=r["timestamp"]) for r in interp_rows
+              for a in r.get("alerts", []) if filters.get("parameter") in (None, "All parameters", a["parameter"])]
     interpretation = build_interpretation(interp_rows, st.session_state.selected_profile, st.session_state.custom_rules)
 
     pdf_bytes = generate_pdf_report(
@@ -1577,7 +1641,7 @@ def render_page_reports():
         source=st.session_state.dataset_source if st.session_state.selected_mode == "Dataset Mode" else "Manual Entry",
         alerts=alerts,
         activity=activity_map,
-        quality={"observations": len(rows)},
+        quality={"observations": len(interp_rows)},
         filters=filters,
         interpretation=interpretation,
     )
@@ -1588,7 +1652,7 @@ def render_page_reports():
             data=pdf_bytes,
             file_name=f"aquasense_{mode_slug}_{report_slug}.pdf",
             mime="application/pdf",
-            use_container_width=True,
+            width="stretch",
         )
 
     st.markdown("### Report Details & Summary")
@@ -1640,13 +1704,14 @@ def render_page_data_source():
             st.session_state.dataset_results = results
             st.session_state.dataset_source = src
             st.session_state.dataset_loaded = True
+            st.session_state.upload_epoch = st.session_state.get("upload_epoch", 0) + 1
             st.session_state.notice = "Reset active dataset to standard Ganga Basin Sample Data."
             st.rerun()
 
     # Data Preview
     if st.session_state.dataset_frame is not None:
         with st.expander("👁 View Active Dataset Preview (First 20 Rows)"):
-            st.dataframe(st.session_state.dataset_frame.head(20), use_container_width=True)
+            st.dataframe(st.session_state.dataset_frame.head(20), width="stretch")
 
     st.markdown("---")
     st.markdown("### Upload Custom Observation Dataset")
@@ -1654,9 +1719,11 @@ def render_page_data_source():
         "Supported formats: **CSV** or **Excel (.xlsx, .xls)**. Required columns: `station`, `timestamp`, and the five parameters (`pH`, `Temperature (°C)`, `Dissolved Oxygen (mg/L)`, `Turbidity (NTU)`, `Electrical Conductivity (µS/cm)`). Optional: `latitude`, `longitude`."
     )
 
-    uploaded_file = st.file_uploader("Upload CSV or Excel file", type=["csv", "xlsx", "xls"], key="uploader_file")
-    if uploaded_file is not None:
-        file_id = f"{uploaded_file.name}_{uploaded_file.size}"
+    uploaded_file = st.file_uploader("Upload CSV or Excel file", type=["csv", "xlsx", "xls"], key=f"uploader_file_{st.session_state.get('upload_epoch', 0)}")
+    if uploaded_file is None:
+        st.session_state.last_uploaded_file_id = None
+    else:
+        file_id = hashlib.sha256(uploaded_file.getvalue()).hexdigest()
         if st.session_state.last_uploaded_file_id != file_id:
             try:
                 uploaded_file.seek(0)
@@ -1670,19 +1737,26 @@ def render_page_data_source():
                 st.session_state.dataset_source = src
                 st.session_state.dataset_loaded = True
                 st.session_state.last_uploaded_file_id = file_id
-                st.session_state.notice = f"Successfully processed {len(results)} observations from '{uploaded_file.name}'. Flagged {dup} duplicate rows."
+                st.session_state.notice = f"Successfully processed {len(results)} observations. Flagged {dup} duplicate rows."
                 st.rerun()
             except ValueError as ve:
                 st.error(f"Validation Error: {ve}")
-            except Exception as e:
-                st.error(f"Failed to process uploaded file: {e}")
+            except Exception:
+                st.error("Unable to process the upload. Check the file format and available storage.")
 
+    current = st.session_state.dataset_frame
+    if current is not None and "quality" in current.attrs:
+        st.dataframe(pd.DataFrame([current.attrs["quality"]]), hide_index=True)
+    st.caption("Use ISO timestamps (UTC), station names up to 120 characters and optional latitude/longitude pairs. "
+               "Upload at most 5 MiB and 5,000 rows. Input bounds match the manual form: pH 0–14, temperature "
+               "−10–60 °C, DO 0–30 mg/L, turbidity 0–500 NTU and conductivity 0–10,000 µS/cm. "
+               "These are software input limits, not safety thresholds. Invalid rows are excluded.")
     st.markdown("### Data-Quality Processing Rules")
     st.markdown(
         """
         - **Missing values:** Handled transparently and excluded from specific mathematical calculations without discarding the record.
-        - **Duplicates:** Rows with identical station and timestamp are detected and deduplicated; the first observation is preserved.
-        - **Preservation:** Uploaded source bytes and original tables are never destroyed.
+        - **Duplicates:** Only identical station, time, coordinates and measurements are merged.
+        - **Preservation:** Keep your original file. Session access can end on refresh or restart.
         """
     )
 

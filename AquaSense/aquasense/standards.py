@@ -15,7 +15,7 @@ PROFILES = {
         "description": "Indicative BIS IS 10500-style checks only where a directly comparable parameter is specified. This is not a potability certification.",
         "rules": {
             "pH": {"kind": "range", "min": 6.5, "max": 8.5, "label": "pH acceptable range 6.5–8.5"},
-            "Turbidity (NTU)": {"kind": "max", "max": 1.0, "permissible": 5.0, "label": "Turbidity acceptable 1 NTU; permissible limit 5 NTU"},
+            "Turbidity (NTU)": {"kind": "max", "max": 1.0, "permissible": 5.0, "label": "Turbidity acceptable 1 NTU; 5 NTU only without an alternate source"},
             "Temperature (°C)": None,
             "Dissolved Oxygen (mg/L)": None,
             "Electrical Conductivity (µS/cm)": None,
