@@ -111,6 +111,7 @@ header:has(+ * .st-key-aquaHome), body:has(.st-key-aquaHome) header[data-testid=
     & .st-key-homeActions :is(div.stButton,div.stDownloadButton) button {flex-direction:column;min-width:clamp(110px,9.5vw,190px);padding:10px;border:var(--line);background:#fff}
     & .st-key-homeGenerate button {background:#defafa!important}
     & .st-key-homeActions button span {color:teal}
+    & .st-key-homeGenerate button span {color:#007574}
     & .rating {display:inline-block;padding:5px 11px;border-radius:24px}
 }
 @media(max-width:1400px){

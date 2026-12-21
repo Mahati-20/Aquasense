@@ -1,0 +1,43 @@
+/* Loaded only in the dashboard. Match Streamlit's accessible control roles
+   and test IDs rather than generated class names. */
+:is([data-testid="stTextInputRootElement"], [data-testid="stNumberInputContainer"],
+    [data-testid="stSelectbox"] [role="group"], [data-testid="stMultiSelect"] div[role="group"],
+    [data-testid="stDateInputField"], [data-testid="stFileUploaderDropzone"]),
+[data-testid="stCheckbox"] label > span + div,
+[data-testid="stRadioOption"] > span + div > div:first-child,
+button:is([kind="secondary"], [kind="secondaryFormSubmit"]) {
+    border-color: #405F78 !important;
+}
+
+:is([data-testid="stTextInputRootElement"], [data-testid="stNumberInputContainer"],
+    [data-testid="stSelectbox"] [role="group"], [data-testid="stMultiSelect"] div[role="group"],
+    [data-testid="stDateInputField"]):focus-within,
+:is([data-testid="stRadioOption"], [data-testid="stCheckbox"] label):has(input:focus-visible) {
+    outline: 3px solid #00528C;
+    outline-offset: 2px;
+}
+
+input::placeholder { color: #405F78 !important; opacity: 1; }
+[data-testid="stTooltipIcon"] button { color: #254965; }
+[role="option"]:is(:hover, [data-focused]) {
+    background: #C6E3FA !important;
+    color: #12304A !important;
+}
+[role="option"][aria-selected="true"] {
+    box-shadow: inset 4px 0 #00528C;
+}
+
+button:is([kind="primary"], [kind="primaryFormSubmit"], [kind="secondary"]):disabled {
+    background: #D6E5F1 !important;
+    color: #354F66 !important;
+    border: 1px dashed #405F78 !important;
+    opacity: 1;
+}
+button:disabled :is(p, span, div) { color: inherit !important; }
+
+/* Streamlit paints missing table values on a canvas with 40% text opacity.
+   Darken the middle tones while keeping dark text and pale surfaces intact.
+   No conversion of numeric columns or missing values is needed. */
+[data-testid="stDataFrame"] canvas {
+    filter: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='ink' color-interpolation-filters='sRGB'%3E%3CfeComponentTransfer%3E%3CfeFuncR type='table' tableValues='0 .1 .2 .26 .28 .30 .33 .38 .75 .9 1'/%3E%3CfeFuncG type='table' tableValues='0 .1 .2 .26 .28 .30 .33 .38 .75 .9 1'/%3E%3CfeFuncB type='table' tableValues='0 .1 .2 .26 .28 .30 .33 .38 .75 .9 1'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3C/svg%3E#ink");
+}

@@ -126,9 +126,9 @@ if "last_uploaded_file_id" not in st.session_state:
 # THEME & CSS INJECTION
 # --------------------------------------------------
 def inject_custom_css():
-    hide_sidebar_css = ""
+    stage_css = ""
     if st.session_state.stage in ("landing", "mode_selection"):
-        hide_sidebar_css = """
+        stage_css = """
         [data-testid="stSidebar"],
         [data-testid="stSidebarCollapsedControl"],
         section[data-testid="stSidebar"],
@@ -147,7 +147,7 @@ def inject_custom_css():
         }
         """
     else:
-        hide_sidebar_css = """
+        stage_css = """
         [data-testid="stSidebar"] {
             display: block !important;
             visibility: visible !important;
@@ -163,6 +163,8 @@ def inject_custom_css():
         }
         """
 
+        stage_css += (ROOT_DIR / "aquasense" / "dashboard_contrast.css").read_text(encoding="utf-8")
+
     css = f"""
     <style>
     @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700;800&display=swap');
@@ -174,7 +176,7 @@ def inject_custom_css():
     button:focus-visible, a:focus-visible, input:focus-visible {{
         outline: 3px solid #00528c !important; outline-offset: 3px;
     }}
-    button[kind="primary"] :is(p,div,span) {{ color:white !important; }}
+    button:is([kind="primary"], [kind="primaryFormSubmit"]):enabled :is(p,div,span) {{ color:white !important; }}
     [data-testid="stCaptionContainer"] p, [data-testid="stSidebar"] p,
     .sidebar-nav-header, .pipeline-step, code {{color:#254965 !important;}}
     [data-baseweb="tag"] span, [data-testid="stMultiSelect"] span[title] {{color:white !important;}}
@@ -202,7 +204,7 @@ def inject_custom_css():
     }}
 
     /* Hide sidebar in Stage 1 & Stage 2 */
-    {hide_sidebar_css}
+    {stage_css}
 
     /* Cards */
     .aqua-card {{
@@ -284,9 +286,9 @@ def inject_custom_css():
         color: #C42F43;
         border: 1px solid #E99BA6;
     }}
-    .status-badge-insufficient, .status-badge-not-rated {{
+    .status-badge-insufficient, .status-badge-insufficient-data, .status-badge-not-rated {{
         background-color: #E7EEF4;
-        color: #60788D;
+        color: #405F78;
         border: 1px solid #B6C5D1;
     }}
 
