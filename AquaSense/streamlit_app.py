@@ -6,7 +6,6 @@ and PDF reports.
 """
 
 import base64
-import io
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,7 +27,7 @@ from aquasense.database import init_db, save_run, read_table, load_observations,
 from aquasense.theme import THEME, STATUS_COLORS, STATUS_SURFACES, PARAMETER_COLORS, AGENT_COLORS, css_variables
 from aquasense.analytics import DATE_RANGES, filter_observations, monthly_summary, seasonal_summary
 from aquasense.interpretation import build_interpretation
-from aquasense.reports import generate_pdf_report
+from aquasense.exports import report_exports
 
 # Initialize database schema safely without modifying existing records
 bind_session(st.session_state)
@@ -1595,32 +1594,6 @@ def render_page_reports():
 
     export_source = st.session_state.dataset_source if st.session_state.selected_mode == "Dataset Mode" else "Manual Entry"
     export_df = spreadsheet_frame(export_df, export_source, st.session_state.selected_profile)
-    # 1. CSV Download
-    csv_bytes = export_df.to_csv(index=False).encode("utf-8")
-    mode_slug = st.session_state.selected_mode.lower().replace(" ", "_")
-    with d1:
-        st.download_button(
-            label="📥 Download CSV",
-            data=csv_bytes,
-            file_name=f"aquasense_{mode_slug}.csv",
-            mime="text/csv",
-            width="stretch",
-        )
-
-    # 2. Excel Download
-    excel_buffer = io.BytesIO()
-    with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
-        export_df.to_excel(writer, index=False, sheet_name="Observations")
-    with d2:
-        st.download_button(
-            label="📊 Download Excel (.xlsx)",
-            data=excel_buffer.getvalue(),
-            file_name=f"aquasense_{mode_slug}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            width="stretch",
-        )
-
-    # 3. PDF Report Generation
     app_mode_tag = "Dataset" if st.session_state.selected_mode == "Dataset Mode" else "Manual"
 
     activity_rows = read_table("SELECT agent, COUNT(*) AS count FROM agent_activity WHERE mode=? GROUP BY agent", (app_mode_tag,))
@@ -1633,23 +1606,46 @@ def render_page_reports():
               for a in r.get("alerts", []) if filters.get("parameter") in (None, "All parameters", a["parameter"])]
     interpretation = build_interpretation(interp_rows, st.session_state.selected_profile, st.session_state.custom_rules)
 
-    pdf_bytes = generate_pdf_report(
+    exports = report_exports(
+        st.session_state, export_df,
         rows,
         report_type=selected_report_type,
         mode=st.session_state.selected_mode,
         profile=st.session_state.selected_profile,
-        source=st.session_state.dataset_source if st.session_state.selected_mode == "Dataset Mode" else "Manual Entry",
+        source=export_source,
         alerts=alerts,
         activity=activity_map,
         quality={"observations": len(interp_rows)},
         filters=filters,
         interpretation=interpretation,
     )
+    mode_slug = st.session_state.selected_mode.lower().replace(" ", "_")
+    with d1:
+        st.download_button(
+            on_click="ignore",
+            label="📥 Download CSV",
+            data=exports.csv,
+            file_name=f"aquasense_{mode_slug}.csv",
+            mime="text/csv",
+            width="stretch",
+        )
+
+    with d2:
+        st.download_button(
+            on_click="ignore",
+            label="📊 Download Excel (.xlsx)",
+            data=exports.excel,
+            file_name=f"aquasense_{mode_slug}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            width="stretch",
+        )
+
     report_slug = selected_report_type.lower().replace(" ", "_")
     with d3:
         st.download_button(
+            on_click="ignore",
             label="📄 Download PDF Report",
-            data=pdf_bytes,
+            data=exports.pdf,
             file_name=f"aquasense_{mode_slug}_{report_slug}.pdf",
             mime="application/pdf",
             width="stretch",

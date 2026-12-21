@@ -234,7 +234,7 @@ def render_home(build_figure):
                             export["overall_status"] = export.assessment.map(overall_status)
                         columns = ["station", "timestamp", "overall_status", *PARAMETERS]
                         st.download_button("Export (CSV)", spreadsheet_frame(export[columns], source, state.selected_profile).to_csv(index=False).encode("utf8"),
-                                           "aquasense_dataset.csv", "text/csv", icon=":material/download:")
+                                           "aquasense_dataset.csv", "text/csv", on_click="ignore", icon=":material/download:")
                         action("Generate Report", "homeGenerate", "Reports & Exports", symbol="description")
                         action("Upload Data", "homeUpload", "Data Source", symbol="upload_file")
 
