@@ -604,39 +604,9 @@ def render_interpretation_card(rows):
 # STAGE 1 — LANDING PAGE
 # --------------------------------------------------
 def render_stage_landing():
-    """Render Stage 1: Full-screen landing page with hero image and EXPLORE button."""
-    if HERO_PATH.is_file():
-        with open(HERO_PATH, "rb") as f:
-            b64_hero = base64.b64encode(f.read()).decode()
+    from aquasense.homepage import render_home
 
-        st.markdown(
-            f"""
-            <div style="width: 100%; max-width: 1300px; margin: 0 auto; text-align: center;">
-                <div style="position: relative; width: 100%; border-radius: 24px; overflow: hidden; box-shadow: 0 16px 48px rgba(7, 132, 199, 0.22); border: 2px solid #B4D5EF;">
-                    <img src="data:image/png;base64,{b64_hero}" style="width: 100%; height: auto; display: block;" alt="AquaSense Hero" />
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    else:
-        st.markdown(
-            """
-            <div style="text-align: center; padding: 80px 20px;">
-                <h1 style="font-size: 56px; color: #0784C7; font-weight: 800;">💧 AquaSense</h1>
-                <p style="font-size: 24px; color: #405F78;">Smarter Water. Better Decisions.</p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    # Centered prominent EXPLORE button
-    st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-    c1, c2, c3 = st.columns([1, 1.2, 1])
-    with c2:
-        if st.button("🚀 EXPLORE AQUASENSE", key="landing_explore_button", use_container_width=True):
-            st.session_state.stage = "mode_selection"
-            st.rerun()
+    render_home(ensure_dataset_loaded, build_parameter_figure)
 
 
 # --------------------------------------------------
