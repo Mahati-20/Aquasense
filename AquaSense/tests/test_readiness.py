@@ -186,3 +186,20 @@ def test_independent_upload_activity(tmp_path, monkeypatch):
         db.save_run("Dataset", "Uploaded Dataset", model.profile, [record], model.activity)
     assert len(db.read_table("SELECT id FROM agent_activity")) == 8
     assert len(db.read_table("SELECT id FROM alerts")) == 2
+
+
+def test_shortcut_writes_only_to_visitor(tmp_path, monkeypatch):
+    legacy = tmp_path / "unused.sqlite3"
+    monkeypatch.setattr(db, "DB_PATH", legacy)
+    script = str(Path(__file__).resolve().parents[1] / "streamlit_app.py")
+    for shortcut in ["homeAlerts", "homeReports", "homeAnalytics", "homeData"]:
+        app = AppTest.from_file(script, default_timeout=60).run()
+        app.button(key=shortcut).click().run()
+        assert not app.exception
+        assert not legacy.exists()
+        con = sqlite3.connect(app.session_state._private_store)
+        try:
+            assert con.execute("SELECT COUNT(*) FROM processing_runs").fetchone()[0] == 1
+            assert con.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == len(load_sample()[0])
+        finally:
+            con.close()

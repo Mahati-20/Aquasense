@@ -622,7 +622,7 @@ def render_interpretation_card(rows):
 def render_stage_landing():
     from aquasense.homepage import render_home
 
-    render_home(ensure_dataset_loaded, build_parameter_figure)
+    render_home(build_parameter_figure)
 
 
 # --------------------------------------------------
@@ -1773,6 +1773,10 @@ def main():
     elif stage == "mode_selection":
         render_stage_mode_selection()
     elif stage == "dashboard":
+        # Widget callbacks run before this script binds the visitor store.
+        # Only load observations here, after the session has been bound.
+        if st.session_state.selected_mode == "Dataset Mode":
+            ensure_dataset_loaded()
         render_stage_dashboard()
     else:
         st.session_state.stage = "landing"

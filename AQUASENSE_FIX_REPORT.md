@@ -29,3 +29,7 @@ PDF detail is deliberately bounded to 50 recent observations, 20 station names a
 ## Review before launch
 
 Legacy Solara remains shared and local-only. No migration can establish historical ownership from the existing records. Anonymous access is temporary even on a persistent disk. Verify operator retention, disk failure recovery, proxy behavior, production traffic limits, accessibility with assistive technology and hosting capacity. No test constitutes certification of compliance, potability or complete security.
+
+## Follow-up to c60f62b
+
+Use the branch tip. Streamlit executes navigation callbacks before the script binds its SQLite context. The follow-up moves dataset loading out of that callback and prevents Streamlit from using standalone storage. See the [test report](AQUASENSE_TEST_REPORT.md) for the guarded removal of the audit's own demo processing entry and verification.

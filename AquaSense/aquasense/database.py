@@ -33,7 +33,15 @@ def _measurement_key(payload):
     return (_timestamp_key(payload.get("timestamp")), tuple(values))
 
 def connect():
-    con = sqlite3.connect(store.get() or DB_PATH, timeout=15)
+    path = store.get()
+    if path is None:
+        # Standalone legacy tools may use DB_PATH. Never fall back to it in
+        # a Streamlit callback, even when the script has not run yet.
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+        if get_script_run_ctx(suppress_warning=True) is not None:
+            raise RuntimeError("Private session storage has not been initialized.")
+        path = DB_PATH
+    con = sqlite3.connect(path, timeout=15)
     con.row_factory = sqlite3.Row
     return con
 

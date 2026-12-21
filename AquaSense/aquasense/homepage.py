@@ -148,12 +148,11 @@ def analytics_preview(frame, build_figure):
         st.caption("Select a longer period to compare readings.")
 
 
-def render_home(ensure_dataset_loaded, build_figure):
+def render_home(build_figure):
     state = st.session_state
 
     def navigate(page=None):
         if page:
-            ensure_dataset_loaded()
             state.selected_mode = "Dataset Mode"
             state.selected_page = page
             state.stage = "dashboard"
