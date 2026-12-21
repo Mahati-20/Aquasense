@@ -1,0 +1,20 @@
+{
+  "project": "AquaSense",
+  "tagline": "Smarter Water. Better Decisions.",
+  "stack": [
+    "Python",
+    "Solara",
+    "Mesa",
+    "SQLite"
+  ],
+  "parameters": [
+    "pH",
+    "Temperature (\u00b0C)",
+    "Dissolved Oxygen (mg/L)",
+    "Turbidity (NTU)",
+    "Electrical Conductivity (\u00b5S/cm)"
+  ],
+  "dataset_label": "Sample/Demo Data",
+  "cpcb_live_api_verified": false,
+  "note": "Do not present sample data as CPCB live observations."
+}
